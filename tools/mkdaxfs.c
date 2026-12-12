@@ -71,7 +71,8 @@ struct lazy_cma_allocation_data {
 #define LAZY_CMA_IOCTL_ALLOC	_IOWR(LAZY_CMA_IOC_MAGIC, 0x0, \
 				      struct lazy_cma_allocation_data)
 
-#define ALIGN(x, a) (((x) + (a) - 1) & ~((a) - 1))
+/* (a) 先轉 uint64_t：否則 ~((a) - 1) 會在 32-bit 內算出遮罩，超過 4GiB 的值被截斷 */
+#define ALIGN(x, a) (((x) + ((uint64_t)(a) - 1)) & ~((uint64_t)(a) - 1))
 
 struct file_entry {
 	char path[PATH_MAX];
@@ -491,7 +492,7 @@ static int write_base_image(void *mem, size_t mem_size, const char *src_dir,
 			if (!split && !e->is_hardlink) {
 				char fullpath[PATH_MAX * 2];
 				int fd;
-				ssize_t n;
+				size_t done = 0;
 
 				snprintf(fullpath, sizeof(fullpath), "%s/%s", src_dir, e->path);
 				fd = open(fullpath, O_RDONLY);
@@ -499,9 +500,28 @@ static int write_base_image(void *mem, size_t mem_size, const char *src_dir,
 					perror(fullpath);
 					continue;
 				}
-				n = read(fd, mem + e->data_offset, e->st.st_size);
-				if (n < 0)
-					perror(fullpath);
+				/*
+				 * read() 單次最多回傳 MAX_RW_COUNT（約 2GiB），大檔要迴圈讀滿；
+				 * 否則超過的部分會留在 memset 過的零值裡，image 看起來完整但內容是空的。
+				 */
+				while (done < (size_t)e->st.st_size) {
+					ssize_t n = read(fd,
+							 (char *)mem + e->data_offset + done,
+							 (size_t)e->st.st_size - done);
+
+					if (n < 0) {
+						perror(fullpath);
+						break;
+					}
+					if (n == 0) {
+						fprintf(stderr,
+							"%s: short read (%zu/%zu bytes)\n",
+							fullpath, done,
+							(size_t)e->st.st_size);
+						break;
+					}
+					done += (size_t)n;
+				}
 				close(fd);
 			}
 		} else if (S_ISLNK(e->st.st_mode)) {
@@ -583,7 +603,7 @@ static int write_backing_file(const char *backing_path, const char *src_dir)
 		if (S_ISREG(e->st.st_mode) && !e->is_hardlink && e->st.st_size > 0) {
 			char fullpath[PATH_MAX * 2];
 			int src_fd;
-			ssize_t n;
+			size_t done = 0;
 
 			snprintf(fullpath, sizeof(fullpath), "%s/%s", src_dir, e->path);
 			src_fd = open(fullpath, O_RDONLY);
@@ -591,9 +611,25 @@ static int write_backing_file(const char *backing_path, const char *src_dir)
 				perror(fullpath);
 				continue;
 			}
-			n = read(src_fd, (char *)mem + e->data_offset, e->st.st_size);
-			if (n < 0)
-				perror(fullpath);
+			/* read() 單次上限約 2GiB，大檔要迴圈讀滿（見 write_base_image） */
+			while (done < (size_t)e->st.st_size) {
+				ssize_t n = read(src_fd,
+						 (char *)mem + e->data_offset + done,
+						 (size_t)e->st.st_size - done);
+
+				if (n < 0) {
+					perror(fullpath);
+					break;
+				}
+				if (n == 0) {
+					fprintf(stderr,
+						"%s: short read (%zu/%zu bytes)\n",
+						fullpath, done,
+						(size_t)e->st.st_size);
+					break;
+				}
+				done += (size_t)n;
+			}
 			close(src_fd);
 		}
 	}
