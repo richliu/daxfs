@@ -432,7 +432,7 @@ const struct super_operations daxfs_super_ops = {
 
 static struct file_system_type daxfs_fs_type = {
 	.owner			= THIS_MODULE,
-	.name			= "daxfs",
+	.name			= "daxfs_shm",
 	.init_fs_context	= daxfs_init_fs_context,
 	.parameters		= daxfs_fs_parameters,
 	.kill_sb		= daxfs_kill_sb,
