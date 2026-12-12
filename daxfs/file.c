@@ -825,7 +825,13 @@ static int daxfs_file_mmap(struct file *file, struct vm_area_struct *vma)
 
 	file_accessed(file);
 
-	if (vma->vm_flags & VM_SHARED) {
+	/*
+	 * MAP_SHARED on a read-only fd keeps VM_MAYSHARE but loses VM_SHARED:
+	 * do_mmap() clears VM_SHARED when the fd lacks FMODE_WRITE. Such a
+	 * mapping is still shared, so it must use the DAX (PFN) path too,
+	 * otherwise every kernel keeps its own page cache copy of the data.
+	 */
+	if (vma->vm_flags & VM_MAYSHARE) {
 		vm_flags_set(vma, VM_PFNMAP);
 		vma->vm_ops = &daxfs_dax_vm_ops;
 	} else {
